@@ -13,6 +13,12 @@ pnpm check-types   # TypeScript
 pnpm dev           # optional: http://localhost:3002
 ```
 
+### Environment variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `3002` | Port the API server listens on |
+
 This is a mock API with synthetic data and fake auth — not for production or real patients.
 
 ## What changed

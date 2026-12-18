@@ -19,7 +19,37 @@ export function nextDispatchDate(
   approvedAt: Date,
   closures: string[] = [],
 ): string {
-  void approvedAt;
-  void closures;
-  throw new Error("Not implemented");
+  // Read the calendar date and hour in London, not the server's time zone.
+  const parts = londonClock.formatToParts(approvedAt);
+  const part = (type: Intl.DateTimeFormatPartTypes): number =>
+    Number(parts.find((p) => p.type === type)?.value);
+
+  // This UTC Date is only a calendar-day cursor. It is not the approval
+  // instant, so moving it a day at a time cannot drift across GMT/BST changes.
+  const date = new Date(0);
+  date.setUTCFullYear(part("year"), part("month") - 1, part("day"));
+  const advanceDay = () => date.setUTCDate(date.getUTCDate() + 1);
+  if (part("hour") >= 12) advanceDay();
+
+  const closed = new Set(closures);
+  while (true) {
+    const weekday = date.getUTCDay();
+    const dateString = date.toISOString().slice(0, 10);
+    if (weekday !== 0 && weekday !== 6 && !closed.has(dateString)) {
+      return dateString;
+    }
+    advanceDay();
+  }
 }
+
+// Explicitly use a 00–23 hour cycle, including midnight, and Gregorian dates.
+const londonClock = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/London",
+  calendar: "gregory",
+  numberingSystem: "latn",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  hourCycle: "h23",
+});

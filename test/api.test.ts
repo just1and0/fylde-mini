@@ -173,6 +173,17 @@ describe("payment webhooks and referral credit", () => {
     expect(aliceCredit()).toBe("5.00");
   });
 
+  it("handles simultaneous retries without crediting a referrer twice", async () => {
+    const order = await placeOrder("u_bob");
+    const responses = await Promise.all([
+      webhook(order.id, "pay-first"),
+      webhook(order.id, "pay-first"),
+      webhook(order.id, "pay-first"),
+    ]);
+    expect(responses.map((response) => response.status)).toEqual([200, 200, 200]);
+    expect(aliceCredit()).toBe("5.00");
+  });
+
   it("does not reward a later order even if its payment arrives first", async () => {
     const first = await placeOrder("u_bob");
     const second = await placeOrder("u_bob");

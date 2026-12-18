@@ -14,7 +14,7 @@ pnpm check-types
 pnpm dev # optional; http://127.0.0.1:3002
 ```
 
-The mock API listens only on loopback. It contains synthetic data and deliberately mocked user authentication and webhook authentication; it is **not** suitable for a public server or real patients.
+The optional dev watcher could not start its IPC pipe in the restricted test environment; a direct launch using `node --import tsx src/server.ts` was smoke-tested over HTTP and returned all four products. The mock API listens only on loopback. It contains synthetic data and deliberately mocked user authentication and webhook authentication; it is **not** suitable for a public server or real patients.
 
 ## What changed
 

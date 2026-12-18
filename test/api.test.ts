@@ -49,10 +49,15 @@ describe("API", () => {
   });
 });
 
+type OrderResponse = Omit<Order, "createdAt" | "dispatchedAt"> & {
+  createdAt: string;
+  dispatchedAt: string | null;
+};
+
 async function placeOrder(userId: string, lines = [{ productId: 1, quantity: 1 }]) {
   const res = await post("/orders", { lines }, { "x-user-id": userId });
   expect(res.status).toBe(201);
-  return ((await res.json()) as { data: Order }).data;
+  return ((await res.json()) as { data: OrderResponse }).data;
 }
 
 const getOrder = (id: number, userId?: string) =>
@@ -64,16 +69,40 @@ const webhook = (orderId: number, paymentId: string, status = "paid", secret = W
 const aliceCredit = () => db.users.find((u) => u.id === "u_alice")?.credit;
 
 describe("order privacy and validation", () => {
+  it("rejects an unknown user, malformed body and partially invalid basket without state changes", async () => {
+    const body = { lines: [{ productId: 1, quantity: 1 }] };
+    expect((await post("/orders", body, { "x-user-id": "unknown" })).status).toBe(401);
+    const invalid = await app.request("/orders", {
+      method: "POST",
+      headers: { "x-user-id": "u_alice", "content-type": "application/json" },
+      body: "{not-json",
+    });
+    expect(invalid.status).toBe(400);
+    expect((await post("/orders", { lines: [] }, { "x-user-id": "u_alice" })).status).toBe(400);
+    expect((await post("/orders", {
+      lines: [...body.lines, { productId: 999, quantity: 1 }],
+    }, { "x-user-id": "u_alice" })).status).toBe(400);
+    expect(db.orders).toHaveLength(0);
+    expect(db.nextOrderId).toBe(1);
+  });
+
   it("only returns an order to its authenticated owner", async () => {
     const order = await placeOrder("u_alice");
     const own = await getOrder(order.id, "u_alice");
     expect(own.status).toBe(200);
+    expect(own.headers.get("cache-control")).toBe("private, no-store");
     expect(await own.json()).toEqual({ data: order });
     const other = await getOrder(order.id, "u_bob");
     expect(other.status).toBe(404);
+    expect(other.headers.get("cache-control")).toBe("private, no-store");
     expect(await other.json()).toEqual({ error: "Not found" });
     expect((await getOrder(999, "u_bob")).status).toBe(404);
-    expect((await getOrder(order.id)).status).toBe(401);
+    const anonymous = await getOrder(order.id);
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get("cache-control")).toBe("private, no-store");
+    const head = await app.request(`/orders/${order.id}`, { method: "HEAD", headers: { "x-user-id": "u_bob" } });
+    expect(head.status).toBe(404);
+    expect(await head.text()).toBe("");
   });
 
   it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
@@ -155,6 +184,30 @@ describe("price lock when placing orders", () => {
     expect((await placeOrder("u_alice")).lines[0]?.unitPrice).toBe("109.00");
   });
 
+  it("does not consume a new lock because an older order shares its dispatch timestamp", async () => {
+    // Orders use sequential IDs, even when timestamps have millisecond precision.
+    await placeOrder("u_alice");
+    const dispatched = await placeOrder("u_alice");
+    await webhook(dispatched.id, "dispatch-payment");
+    const stored = db.orders.find((o) => o.id === dispatched.id)!;
+    stored.status = "dispatched";
+    stored.dispatchedAt = approvedNow;
+    const next = await placeOrder("u_alice");
+    expect(next.lines[0]?.unitPrice).toBe("109.00");
+    expect((await placeOrder("u_alice")).lines[0]?.unitPrice).toBe("149.00");
+  });
+
+  it("only grants one lock price to simultaneous single-pen orders", async () => {
+    dispatchPreviously("u_alice", new Date("2027-01-18T10:00:00Z"));
+    const orders = await Promise.all([
+      placeOrder("u_alice"),
+      placeOrder("u_alice"),
+      placeOrder("u_alice"),
+    ]);
+    expect(orders.map((o) => o.lines[0]?.unitPrice).sort())
+      .toEqual(["109.00", "149.00", "149.00"]);
+  });
+
   it("charges the standard price at exactly 25 days", async () => {
     dispatchPreviously("u_alice", new Date(approvedNow.getTime() - 25 * 86400000));
     expect((await placeOrder("u_alice")).lines[0]?.unitPrice).toBe("149.00");
@@ -162,6 +215,19 @@ describe("price lock when placing orders", () => {
 });
 
 describe("payment webhooks and referral credit", () => {
+  it("rejects malformed, missing-secret and unknown-order payment events without changing state", async () => {
+    const order = await placeOrder("u_bob");
+    expect((await post("/webhooks/payment", { orderId: order.id, paymentId: "pay", status: "paid" })).status).toBe(401);
+    expect((await webhook(order.id, "", "paid")).status).toBe(400);
+    expect((await webhook(order.id, "pay", "unknown")).status).toBe(400);
+    expect((await webhook(order.id, "   ", "paid")).status).toBe(400);
+    expect((await webhook(order.id, " pay ", "paid")).status).toBe(400);
+    expect((await webhook(999, "pay")).status).toBe(404);
+    expect(db.orders[0]?.status).toBe("pending");
+    expect(db.orders[0]?.paymentId).toBeNull();
+    expect(aliceCredit()).toBe("0.00");
+  });
+
   it("credits the referrer only once on the first order's successful payment", async () => {
     const first = await placeOrder("u_bob");
     expect((await webhook(first.id, "pay-first")).status).toBe(200);
@@ -235,6 +301,20 @@ describe("payment webhooks and referral credit", () => {
     expect((await webhook(order.id, "pay-first")).status).toBe(409);
     expect(db.orders[0]?.status).toBe("cancelled");
     expect(aliceCredit()).toBe("0.00");
+  });
+
+  it("credits each distinct referred customer once, adding to the existing balance", async () => {
+    db.users.push({ id: "u_charlie", name: "Charlie", credit: "0.00", referredBy: "u_alice" });
+    db.users.find((u) => u.id === "u_alice")!.credit = "1.27";
+    const bob = await placeOrder("u_bob");
+    const charlie = await placeOrder("u_charlie");
+    const responses = await Promise.all([
+      webhook(bob.id, "bob-pay"),
+      webhook(charlie.id, "charlie-pay"),
+      webhook(charlie.id, "charlie-pay"),
+    ]);
+    expect(responses.map((r) => r.status)).toEqual([200, 200, 200]);
+    expect(aliceCredit()).toBe("11.27");
   });
 
   it("does not award any credit for customers without a referrer", async () => {

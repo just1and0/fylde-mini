@@ -2,6 +2,9 @@ import type { Money } from "../types";
 
 /** Money values are stored as decimal strings with exactly two decimal places. */
 export function toPence(money: Money): bigint {
+  if (!/^-?\d+\.\d{2}$/.test(money)) {
+    throw new Error("Invalid money: expected exactly two decimal places");
+  }
   return BigInt(money.replace(".", ""));
 }
 

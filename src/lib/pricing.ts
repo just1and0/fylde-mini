@@ -73,10 +73,13 @@ export function isPriceLockAvailable(
   const dispatch = previous?.dispatchedAt;
   if (!previous || !dispatch || !isPriceLockActive(dispatch, now)) return false;
 
+  const dispatchedAt = dispatch.getTime();
+  // Sequential IDs disambiguate an older order sharing the dispatch timestamp.
   return !orders.some((order) =>
     order.id !== previous.id &&
     order.status !== "cancelled" &&
-    order.createdAt.getTime() >= dispatch.getTime() &&
+    (order.createdAt.getTime() > dispatchedAt ||
+      (order.createdAt.getTime() === dispatchedAt && order.id > previous.id)) &&
     isSinglePenOrder(order.lines, products),
   );
 }

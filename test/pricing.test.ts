@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { db, resetDb } from "../src/db";
+import { fromPence, toPence } from "../src/lib/money";
 import { computeTotals, isPriceLockActive, lastSinglePenDispatch } from "../src/lib/pricing";
 
 import type { Order, OrderLine } from "../src/types";
@@ -132,3 +133,18 @@ function dispatchedOrder(id: number, date: string, lines: Pick<OrderLine, "produ
     paymentId: `payment-${id}`,
   };
 }
+
+describe("money representation", () => {
+  it.each(["4.9", "12", "1.234", "1e3", "", "1.00\n", " 1.00"])(
+    "rejects malformed internal money %j rather than silently changing its value",
+    (value) => {
+      expect(() => toPence(value)).toThrow("Invalid money");
+    },
+  );
+
+  it("preserves exact pence even beyond floating-point integer precision", () => {
+    expect(fromPence(toPence("90071992547409.93"))).toBe("90071992547409.93");
+    expect(fromPence(toPence("-0.01"))).toBe("-0.01");
+    expect(fromPence(toPence("0.00"))).toBe("0.00");
+  });
+});

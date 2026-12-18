@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { DELIVERY_FEE, db } from "./db";
 import {
@@ -19,23 +19,20 @@ const REFERRAL_REWARD_PENCE = 500n;
 /** Shared secret the payment provider sends with every webhook (mock). */
 export const WEBHOOK_SECRET = "test-secret";
 
-// Auth (mock): the logged-in user's id arrives in the x-user-id header
-app.use("/orders/*", async (c, next) => {
+// Auth (mock): the logged-in user's id arrives in the x-user-id header.
+// Patient order responses must not be stored by browser/shared caches.
+const authenticateOrder: MiddlewareHandler<Env> = async (c, next) => {
+  c.header("Cache-Control", "private, no-store");
   const userId = c.req.header("x-user-id");
   if (!userId || !db.users.some((u) => u.id === userId)) {
     return c.json({ error: "Unauthorised" }, 401);
   }
   c.set("userId", userId);
   await next();
-});
-app.use("/orders", async (c, next) => {
-  const userId = c.req.header("x-user-id");
-  if (!userId || !db.users.some((u) => u.id === userId)) {
-    return c.json({ error: "Unauthorised" }, 401);
-  }
-  c.set("userId", userId);
-  await next();
-});
+};
+
+app.use("/orders", authenticateOrder);
+app.use("/orders/*", authenticateOrder);
 
 // Products
 app.get("/products", (c) => c.json({ data: db.products }));
@@ -101,7 +98,7 @@ app.get("/orders/:id", (c) => {
 // arrive more than once.
 const webhookSchema = z.object({
   orderId: z.number().int().positive().safe(),
-  paymentId: z.string().min(1),
+  paymentId: z.string().min(1).refine((id) => id === id.trim()),
   status: z.enum(["paid", "failed"]),
 });
 

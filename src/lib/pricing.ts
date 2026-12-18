@@ -1,26 +1,49 @@
 import type { Money, Order, OrderLine, Product } from "../types";
+import { fromPence, toPence } from "./money";
 
 /** A single pen keeps the lower price if it's reordered within this many days. */
 export const PRICE_LOCK_DAYS = 25;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** A qualifying basket contains exactly one pen, optionally with other items. */
+export function isSinglePenOrder(
+  lines: Pick<OrderLine, "productId" | "quantity">[],
+  products: Product[],
+): boolean {
+  const singlePenIds = new Set(
+    products.filter((p) => p.singlePen).map((p) => p.id),
+  );
+  return lines.reduce(
+    (count, line) => count + (singlePenIds.has(line.productId) ? line.quantity : 0),
+    0,
+  ) === 1;
+}
+
 /**
- * When the customer's most recent single-pen order was dispatched, or null if
- * they have never had one dispatched.
+ * The customer's most recent qualifying dispatched order, regardless of
+ * insertion order. A non-null dispatchedAt records when the parcel left.
  */
+export function lastSinglePenOrder(
+  orders: Order[],
+  products: Product[],
+): Order | null {
+  let latest: Order | null = null;
+  for (const order of orders) {
+    if (order.dispatchedAt === null || !isSinglePenOrder(order.lines, products)) continue;
+    if (!latest?.dispatchedAt ||
+        order.dispatchedAt.getTime() > latest.dispatchedAt.getTime() ||
+        (order.dispatchedAt.getTime() === latest.dispatchedAt.getTime() && order.id > latest.id)) {
+      latest = order;
+    }
+  }
+  return latest;
+}
+
 export function lastSinglePenDispatch(
   orders: Order[],
   products: Product[],
 ): Date | null {
-  const singlePenIds = new Set(
-    products.filter((p) => p.singlePen).map((p) => p.id),
-  );
-  const match = orders.find(
-    (o) =>
-      o.dispatchedAt !== null &&
-      o.lines.some((l) => singlePenIds.has(l.productId)),
-  );
-  return match?.dispatchedAt ?? null;
+  return lastSinglePenOrder(orders, products)?.dispatchedAt ?? null;
 }
 
 /**
@@ -33,10 +56,8 @@ export function isPriceLockActive(
   now: Date,
 ): boolean {
   if (!lastDispatch) return false;
-  const daysSince = Math.floor(
-    (now.getTime() - lastDispatch.getTime()) / DAY_MS,
-  );
-  return daysSince <= PRICE_LOCK_DAYS;
+  const elapsedMs = now.getTime() - lastDispatch.getTime();
+  return elapsedMs >= 0 && elapsedMs < PRICE_LOCK_DAYS * DAY_MS;
 }
 
 /** The price a customer pays for one unit of `product` right now. */
@@ -64,20 +85,22 @@ export function computeTotals(
   products: Product[],
   delivery: Money,
 ): Totals {
-  let subtotal = 0;
-  let vat = 0;
+  let subtotal = 0n;
+  let standardRatedGross = 0n;
   for (const line of lines) {
     const product = products.find((p) => p.id === line.productId);
     if (!product) throw new Error(`Unknown product ${line.productId}`);
-    const lineTotal = Number(line.unitPrice) * line.quantity;
+    const lineTotal = toPence(line.unitPrice) * BigInt(line.quantity);
     subtotal += lineTotal;
-    vat += (lineTotal * product.vatRate) / 100;
+    if (product.vatRate === 20) standardRatedGross += lineTotal;
   }
-  const total = subtotal + delivery;
+  // The VAT-inclusive 20% amount contains 20/120 (one sixth) VAT.
+  // Round the invoice's VAT to the nearest penny, with halves rounded up.
+  const vat = (standardRatedGross + 3n) / 6n;
   return {
-    subtotal: subtotal.toFixed(2),
-    vat: vat.toFixed(2),
+    subtotal: fromPence(subtotal),
+    vat: fromPence(vat),
     delivery,
-    total: String(total),
+    total: fromPence(subtotal + toPence(delivery)),
   };
 }

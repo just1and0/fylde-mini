@@ -3,18 +3,19 @@ import { z } from "zod";
 import { DELIVERY_FEE, db } from "./db";
 import {
   computeTotals,
-  isPriceLockActive,
-  lastSinglePenDispatch,
+  isPriceLockAvailable,
+  isSinglePenOrder,
   unitPriceFor,
 } from "./lib/pricing";
 import type { Order, OrderLine } from "./types";
+import { fromPence, toPence } from "./lib/money";
 
 type Env = { Variables: { userId: string } };
 
 export const app = new Hono<Env>();
 
 /** Referrer reward: GBP 5 credit when the friend's FIRST order is paid. */
-const REFERRAL_REWARD = 5;
+const REFERRAL_REWARD_PENCE = 500n;
 /** Shared secret the payment provider sends with every webhook (mock). */
 export const WEBHOOK_SECRET = "test-secret";
 
@@ -44,8 +45,8 @@ const createOrderSchema = z.object({
   lines: z
     .array(
       z.object({
-        productId: z.number(),
-        quantity: z.number(),
+        productId: z.number().int().positive().safe(),
+        quantity: z.number().int().positive().safe(),
       }),
     )
     .min(1),
@@ -57,10 +58,9 @@ app.post("/orders", async (c) => {
   if (!parsed.success) return c.json({ error: "Invalid body" }, 400);
 
   const history = db.orders.filter((o) => o.userId === userId);
-  const lockActive = isPriceLockActive(
-    lastSinglePenDispatch(history, db.products),
-    new Date(),
-  );
+  const now = new Date();
+  const lockActive = isSinglePenOrder(parsed.data.lines, db.products) &&
+    isPriceLockAvailable(history, db.products, now);
 
   const lines: OrderLine[] = [];
   for (const l of parsed.data.lines) {
@@ -80,7 +80,7 @@ app.post("/orders", async (c) => {
     status: "pending",
     lines,
     ...totals,
-    createdAt: new Date(),
+    createdAt: now,
     dispatchedAt: null,
     paymentId: null,
   };
@@ -91,7 +91,7 @@ app.post("/orders", async (c) => {
 // View one order
 app.get("/orders/:id", (c) => {
   const id = Number(c.req.param("id"));
-  const order = db.orders.find((o) => o.id === id);
+  const order = db.orders.find((o) => o.id === id && o.userId === c.get("userId"));
   if (!order) return c.json({ error: "Not found" }, 404);
   return c.json({ data: order });
 });
@@ -100,7 +100,7 @@ app.get("/orders/:id", (c) => {
 // Providers retry webhooks (timeouts, network errors), so the same event can
 // arrive more than once.
 const webhookSchema = z.object({
-  orderId: z.number(),
+  orderId: z.number().int().positive().safe(),
   paymentId: z.string().min(1),
   status: z.enum(["paid", "failed"]),
 });
@@ -115,17 +115,41 @@ app.post("/webhooks/payment", async (c) => {
   const order = db.orders.find((o) => o.id === parsed.data.orderId);
   if (!order) return c.json({ error: "Not found" }, 404);
 
-  if (parsed.data.status === "paid") {
-    order.status = "paid";
-    order.paymentId = parsed.data.paymentId;
+  // Failed attempts leave the order payable again; delayed failures must not
+  // undo an earlier successful payment.
+  if (parsed.data.status === "failed") return c.json({ ok: true });
 
-    const customer = db.users.find((u) => u.id === order.userId);
-    if (customer?.referredBy) {
-      const referrer = db.users.find((u) => u.id === customer.referredBy);
-      if (referrer) {
-        referrer.credit = (Number(referrer.credit) + REFERRAL_REWARD).toFixed(2);
-      }
-    }
+  const { paymentId } = parsed.data;
+  // The same successful result may be retried, even after dispatch.
+  if (order.paymentId === paymentId &&
+      (order.status === "paid" || order.status === "dispatched")) {
+    return c.json({ ok: true });
   }
+
+  // Conflicting payments need reconciliation, not another state transition.
+  if (order.status !== "pending" || order.paymentId !== null ||
+      db.orders.some((other) => other.id !== order.id && other.paymentId === paymentId)) {
+    return c.json({ error: "Payment conflict" }, 409);
+  }
+
+  // IDs are allocated sequentially, so a lower ID for this user is an
+  // earlier order. Only the actual first order can earn the referral reward.
+  const isFirstOrder = !db.orders.some(
+    (other) => other.userId === order.userId && other.id < order.id,
+  );
+  const customer = db.users.find((u) => u.id === order.userId);
+  const referrer = isFirstOrder && customer?.referredBy
+    ? db.users.find((u) => u.id === customer.referredBy)
+    : undefined;
+  const newCredit = referrer
+    ? fromPence(toPence(referrer.credit) + REFERRAL_REWARD_PENCE)
+    : undefined;
+
+  // The in-memory transaction boundary is synchronous (no await here).
+  // In production, use a database transaction and uniqueness constraints.
+  order.status = "paid";
+  order.paymentId = paymentId;
+  if (referrer && newCredit !== undefined) referrer.credit = newCredit;
+
   return c.json({ ok: true });
 });

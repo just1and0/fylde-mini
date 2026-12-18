@@ -60,6 +60,27 @@ export function isPriceLockActive(
   return elapsedMs >= 0 && elapsedMs < PRICE_LOCK_DAYS * DAY_MS;
 }
 
+/**
+ * A dispatch unlocks the next qualifying order, not every reorder inside the
+ * window. Placing an eligible order consumes it; a cancelled order does not.
+ */
+export function isPriceLockAvailable(
+  orders: Order[],
+  products: Product[],
+  now: Date,
+): boolean {
+  const previous = lastSinglePenOrder(orders, products);
+  const dispatch = previous?.dispatchedAt;
+  if (!previous || !dispatch || !isPriceLockActive(dispatch, now)) return false;
+
+  return !orders.some((order) =>
+    order.id !== previous.id &&
+    order.status !== "cancelled" &&
+    order.createdAt.getTime() >= dispatch.getTime() &&
+    isSinglePenOrder(order.lines, products),
+  );
+}
+
 /** The price a customer pays for one unit of `product` right now. */
 export function unitPriceFor(product: Product, lockActive: boolean): Money {
   if (product.singlePen && lockActive && product.lockPrice) {

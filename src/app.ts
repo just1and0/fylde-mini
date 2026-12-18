@@ -17,7 +17,7 @@ export const app = new Hono<Env>();
 /** Referrer reward: GBP 5 credit when the friend's FIRST order is paid. */
 const REFERRAL_REWARD_PENCE = 500n;
 /** Shared secret the payment provider sends with every webhook (mock). */
-export const WEBHOOK_SECRET = "test-secret";
+export const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "test-secret";
 
 // Auth (mock): the logged-in user's id arrives in the x-user-id header.
 // Patient order responses must not be stored by browser/shared caches.

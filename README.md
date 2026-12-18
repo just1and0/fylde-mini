@@ -18,6 +18,7 @@ pnpm dev           # optional: http://localhost:3002
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `3002` | Port the API server listens on |
+| `WEBHOOK_SECRET` | `test-secret` | Shared secret for payment webhook authentication |
 
 This is a mock API with synthetic data and fake auth — not for production or real patients.
 
